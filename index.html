@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="InvestMax">
 <link rel="apple-touch-icon" href="icon-180.png">
-<script>window.__APPVER__ = "investmax-v35 \u00b7 25/11 15:12";</script>
+<script>window.__APPVER__ = "investmax-v36 \u00b7 30/11 11:47";</script>
 <style>
 /* ============ InvestMax — design system (tema claro) ============ */
 :root {
@@ -7388,6 +7388,8 @@ Pages.config = {
     _onUnlock: null,
     boot(onUnlock) {
       this._onUnlock = onUnlock;
+      // acabou de destravar/entrar e o app só recarregou (ex.: depois do login): não pede o PIN de novo
+      try { const ok = +sessionStorage.getItem('investmax_destravado') || 0; if (lerPin() && ok && Date.now() - ok < 10 * 60 * 1000) return this._abrir(); } catch (e) {}
       if (!lerPin()) this.renderCriar(); else this.renderEntrar();
     },
     _armarOcioso() {
@@ -7404,8 +7406,8 @@ Pages.config = {
       });
       reset();
     },
-    _trancar() { try { localStorage.setItem(LS_OCIOSO, '1'); } catch (e) {} location.reload(); },
-    _abrir() { this._onUnlock(); this._armarOcioso(); },
+    _trancar() { try { localStorage.setItem(LS_OCIOSO, '1'); sessionStorage.removeItem('investmax_destravado'); } catch (e) {} location.reload(); },
+    _abrir() { try { sessionStorage.setItem('investmax_destravado', String(Date.now())); } catch (e) {} this._onUnlock(); this._armarOcioso(); },
     _card(inner) {
       document.getElementById('app').innerHTML =
         `<div class="login-wrap"><div class="login-card">
@@ -7445,16 +7447,24 @@ Pages.config = {
         ${window.Nuvem ? '<button class="btn" id="pn-esqueci" style="width:100%;margin-top:8px">Esqueci o PIN — entrar com e-mail e senha</button>' : ''}`);
       const erro = (m) => document.getElementById('pn-erro').innerHTML = `<div class="warn-banner" style="margin-top:12px">⚠️ ${m}</div>`;
       const inp = document.getElementById('pn-in');
+      const btn = document.getElementById('pn-ok');
+      let ocupado = false;
       const tentar = async () => {
+        if (ocupado) return;
         const st = lerPin(); if (!st) return this.renderCriar();
+        if (!inp.value) { erro('Digite o PIN.'); return; }
+        ocupado = true; btn.disabled = true; btn.textContent = 'Conferindo…'; document.getElementById('pn-erro').innerHTML = '';
+        const libera = () => { ocupado = false; btn.disabled = false; btn.textContent = 'Entrar'; };
         const hash = await derivar(inp.value, st.salt);
         if (hash === st.hash) return this._abrir();
+        if (window.Nuvem) btn.textContent = 'Conferindo a senha da conta…';
         if (window.Nuvem && inp.value) { // digitou a senha da conta no lugar do PIN? confere no servidor
           const ses = Nuvem.carregarSessao();
           if (ses && ses.email) {
             try { await Nuvem.login(ses.email, inp.value); return this._abrir(); } catch (e) { /* não era a senha da conta */ }
           }
         }
+        libera();
         tentativas++; inp.value = '';
         erro(window.Nuvem ? 'Não confere com o PIN nem com a senha da conta. Se esqueceu o PIN, toque em "Esqueci o PIN" abaixo.' : (tentativas >= 3 ? 'Senha incorreta. Se esqueceu, só um backup recupera os dados.' : 'Senha incorreta.'));
       };
@@ -7509,8 +7519,10 @@ const Nuvem = {
   async _auth(caminho, body) {
     let r;
     try {
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      if (ctl) setTimeout(() => ctl.abort(), 15000); // sem resposta em 15s: desiste e avisa (nunca fica parado)
       r = await fetch(NUVEM_URL + '/auth/v1/' + caminho, {
-        method: 'POST',
+        method: 'POST', signal: ctl ? ctl.signal : undefined,
         headers: { 'Content-Type': 'application/json', apikey: NUVEM_ANON },
         body: JSON.stringify(body),
       });
